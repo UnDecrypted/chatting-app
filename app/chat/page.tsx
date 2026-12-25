@@ -19,7 +19,8 @@ import type {
   ExtendedServer,
   ServerChannel,
 } from "@/app/api/servers/settings/route";
-import type { PresenceStatus } from "@/lib/chatEvents";
+import type { CallSignalPayload, CallSignalType, PresenceStatus } from "@/lib/chatEvents";
+import { createSupabaseBrowserClient } from "@/lib/supabase-browser";
 
 interface RoomInviteState {
   roomId: string;
@@ -27,6 +28,35 @@ interface RoomInviteState {
   fromUserName: string;
   callType: CallMediaType;
   kind: "invite";
+}
+
+const CALL_SIGNAL_TYPES = new Set<CallSignalType>([
+  "join",
+  "leave",
+  "invite",
+  "offer",
+  "answer",
+  "ice-candidate",
+  "mute-state",
+  "reject",
+  "end",
+]);
+
+function isCallSignalPayload(value: unknown): value is CallSignalPayload {
+  if (!value || typeof value !== "object") return false;
+  const payload = value as Record<string, unknown>;
+  return (
+    typeof payload.signalType === "string" &&
+    CALL_SIGNAL_TYPES.has(payload.signalType as CallSignalType) &&
+    typeof payload.fromUserId === "string" &&
+    typeof payload.toUserId === "string" &&
+    (payload.fromUserName === undefined ||
+      typeof payload.fromUserName === "string") &&
+    (payload.roomId === undefined || typeof payload.roomId === "string") &&
+    (payload.callType === undefined ||
+      payload.callType === "audio" ||
+      payload.callType === "video")
+  );
 }
 
 function getAccessibleChannels(
@@ -115,7 +145,10 @@ export default function ChatPage() {
     user ? { id: user.id, name: user.name } : null
   );
   const handleIncomingSignalRef = useRef(roomCall.handleIncomingSignal);
-  handleIncomingSignalRef.current = roomCall.handleIncomingSignal;
+
+  useEffect(() => {
+    handleIncomingSignalRef.current = roomCall.handleIncomingSignal;
+  }, [roomCall.handleIncomingSignal]);
 
   const stopRingtone = useCallback(() => {
     if (ringtoneIntervalRef.current !== null) {
@@ -436,15 +469,9 @@ export default function ChatPage() {
     eventSource.onmessage = (event) => {
       let payload: {
         type?: string;
-        signalType?: string;
-        fromUserId?: string;
-        fromUserName?: string;
-        toUserId?: string;
-        roomId?: string;
-        callType?: CallMediaType;
-        data?: unknown;
         message?: ChatMessage;
         messageId?: string;
+        roomId?: string;
         senderId?: string;
         statuses?: Record<string, PresenceStatus>;
         userId?: string;
@@ -454,53 +481,6 @@ export default function ChatPage() {
         payload = JSON.parse(event.data);
       } catch (error) {
         console.error("Invalid chat stream event:", error);
-        return;
-      }
-
-      if (
-        payload.type === "call_signal" &&
-        payload.signalType &&
-        payload.fromUserId &&
-        payload.fromUserId !== user.id
-      ) {
-        if (
-          payload.signalType === "reject" &&
-          payload.toUserId === user.id
-        ) {
-          const msg = `${payload.fromUserName || "Pengguna"} menolak panggilan.`;
-          setActionError(msg);
-          setCallRejectedNotice(msg);
-          playRejectSound();
-          window.setTimeout(() => {
-            setCallRejectedNotice((prev) => (prev === msg ? null : prev));
-          }, 4000);
-          return;
-        }
-
-        if (
-          payload.signalType === "invite" &&
-          payload.toUserId === user.id &&
-          payload.roomId &&
-          roomCall.roomId !== payload.roomId
-        ) {
-          setRoomInvite({
-            roomId: payload.roomId,
-            fromUserId: payload.fromUserId,
-            fromUserName: payload.fromUserName || "Pengguna",
-            callType: payload.callType === "video" ? "video" : "audio",
-            kind: "invite",
-          });
-        }
-
-        void handleIncomingSignalRef.current({
-          signalType: payload.signalType,
-          fromUserId: payload.fromUserId,
-          fromUserName: payload.fromUserName,
-          toUserId: payload.toUserId,
-          roomId: payload.roomId,
-          callType: payload.callType,
-          data: payload.data,
-        });
         return;
       }
 
@@ -624,9 +604,101 @@ export default function ChatPage() {
     currentChannel?.type,
     user,
     bumpDmUserToTop,
-    roomCall.roomId,
-    playRejectSound,
   ]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    let active = true;
+    let supabase: ReturnType<typeof createSupabaseBrowserClient>;
+    try {
+      supabase = createSupabaseBrowserClient();
+    } catch (error) {
+      console.error("Supabase Realtime client is not configured:", error);
+      const notification = window.setTimeout(() => {
+        if (active) {
+          setActionError(
+            "Realtime panggilan belum dikonfigurasi untuk browser."
+          );
+        }
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(notification);
+      };
+    }
+
+    const handleCallSignal = (value: unknown) => {
+      if (!active || !isCallSignalPayload(value) || value.fromUserId === user.id) {
+        return;
+      }
+
+      if (value.signalType === "reject" && value.toUserId === user.id) {
+        const message = `${value.fromUserName || "Pengguna"} menolak panggilan.`;
+        setActionError(message);
+        setCallRejectedNotice(message);
+        playRejectSound();
+        window.setTimeout(() => {
+          setCallRejectedNotice((previous) =>
+            previous === message ? null : previous
+          );
+        }, 4000);
+        return;
+      }
+
+      if (
+        value.signalType === "invite" &&
+        value.toUserId === user.id &&
+        value.roomId &&
+        roomCall.roomId !== value.roomId
+      ) {
+        setRoomInvite({
+          roomId: value.roomId,
+          fromUserId: value.fromUserId,
+          fromUserName: value.fromUserName || "Pengguna",
+          callType: value.callType === "video" ? "video" : "audio",
+          kind: "invite",
+        });
+      }
+
+      void handleIncomingSignalRef.current(value);
+    };
+
+    const topics = new Set([`call-user:${user.id}`]);
+    if (roomCall.roomId) topics.add(`call-room:${roomCall.roomId}`);
+
+    const channels = [...topics].map((topic) =>
+      supabase
+        .channel(topic, { config: { private: true } })
+        .on("broadcast", { event: "signal" }, ({ payload }) => {
+          handleCallSignal(payload);
+        })
+    );
+
+    channels.forEach((channel, index) => {
+      channel.subscribe((status, error) => {
+        if (
+          active &&
+          (status === "CHANNEL_ERROR" || status === "TIMED_OUT")
+        ) {
+          console.error(
+            `Supabase call channel failed (${[...topics][index]}):`,
+            error
+          );
+          setActionError(
+            "Realtime panggilan gagal tersambung. Periksa policy Realtime Supabase."
+          );
+        }
+      });
+    });
+
+    return () => {
+      active = false;
+      channels.forEach((channel) => {
+        void supabase.removeChannel(channel);
+      });
+    };
+  }, [user, roomCall.roomId, playRejectSound]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

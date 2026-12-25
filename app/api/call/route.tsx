@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  chatEmitter,
   type CallMediaType,
   type CallSignalPayload,
   type CallSignalType,
 } from "@/lib/chatEvents";
-import { canAccessRoom, getCurrentProfile } from "@/lib/supabase";
+import {
+  canAccessRoom,
+  createSupabaseAdminClient,
+  getCurrentProfile,
+} from "@/lib/supabase";
 
 export type { CallMediaType, CallSignalType } from "@/lib/chatEvents";
 
@@ -75,6 +78,12 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (!toUserId && !roomId) {
+      return NextResponse.json(
+        { message: "roomId atau toUserId wajib diisi." },
+        { status: 400 }
+      );
+    }
     if (roomId && !(await canAccessRoom(profile, roomId))) {
       return NextResponse.json({ message: "Tidak memiliki izin ke room ini." }, { status: 403 });
     }
@@ -89,7 +98,21 @@ export async function POST(request: NextRequest) {
       data,
     };
 
-    chatEmitter.emit("call_signal", payload);
+    const topic = toUserId
+      ? `call-user:${toUserId}`
+      : `call-room:${roomId}`;
+    const admin = createSupabaseAdminClient();
+    const result = await admin
+      .channel(topic, { config: { private: true } })
+      .httpSend("signal", payload);
+
+    if (!result.success) {
+      console.error("Supabase Realtime call broadcast failed:", result);
+      return NextResponse.json(
+        { message: "Gagal mengirim sinyal panggilan." },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({ ok: true }, { status: 201 });
   } catch (error) {

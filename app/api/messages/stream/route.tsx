@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import {
   chatEmitter,
-  type CallSignalPayload,
   type PresencePayload,
 } from "@/lib/chatEvents";
 import { canAccessRoom, getCurrentProfile } from "@/lib/supabase";
@@ -64,28 +63,9 @@ export async function GET(request: Request) {
         sendEvent({ type: "presence_update", ...payload });
       };
 
-      const onCallSignal = (payload: CallSignalPayload) => {
-        if (!payload || payload.fromUserId === userId) return;
-
-        const isDirectToUser = Boolean(payload.toUserId && payload.toUserId === userId);
-        const isRoomBroadcast = !payload.toUserId && Boolean(payload.roomId);
-
-        if (!isDirectToUser && !isRoomBroadcast) return;
-        if (isRoomBroadcast && payload.roomId) {
-          void canAccessRoom(profile, payload.roomId)
-            .then((allowed) => {
-              if (allowed) sendEvent({ type: "call_signal", ...payload });
-            })
-            .catch((error: unknown) => console.error("SSE call authorization error:", error));
-          return;
-        }
-        sendEvent({ type: "call_signal", ...payload });
-      };
-
       chatEmitter.on("new_message", onNewMessage);
       chatEmitter.on("delete_message", onDeleteMessage);
       chatEmitter.on("presence_update", onPresenceUpdate);
-      chatEmitter.on("call_signal", onCallSignal);
 
       const cleanup = () => {
         if (closed) return;
@@ -94,7 +74,6 @@ export async function GET(request: Request) {
         chatEmitter.off("new_message", onNewMessage);
         chatEmitter.off("delete_message", onDeleteMessage);
         chatEmitter.off("presence_update", onPresenceUpdate);
-        chatEmitter.off("call_signal", onCallSignal);
         chatEmitter.disconnectUser(userId);
         try {
           controller.close();
