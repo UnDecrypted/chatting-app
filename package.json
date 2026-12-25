@@ -6,9 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "import:legacy": "node --env-file=.env.local scripts/import-legacy-data.mjs"
   },
   "dependencies": {
+    "@icons-d2/react": "^0.1.0",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.121.0",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"

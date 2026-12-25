@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Mbolah
 
-## Getting Started
+## Supabase setup
 
-First, run the development server:
+1. Create a Supabase project and copy its project URL, anon/publishable key, and service-role key into `.env.local`:
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+   ```env
+   SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
+   SUPABASE_SECRET_KEY=YOUR_SERVER_SIDE_SECRET_KEY
+   NEXT_PUBLIC_SITE_URL=http://localhost:3000
+   ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+   The older `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` variables are also accepted. Keep `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY` server-side only; never expose or commit them.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+2. Run `supabase/migrations/20261225000000_initial_schema.sql` in the Supabase SQL Editor.
+3. In Supabase Authentication settings, enable email confirmations for the Email provider. Add the local and deployed `/auth/callback` URLs to the allowed redirect URLs. Configure an SMTP provider for reliable delivery; confirmation links are sent to the user's Gmail address.
+4. Start the app with `npm run dev`. New registrations must confirm their email before signing in. Users can request a password reset from the login page; the recovery email returns through `/auth/callback`.
+5. To copy existing local JSON records and uploads to Supabase, set `NEXT_PUBLIC_SITE_URL` to the deployed app URL and run:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+   ```powershell
+   npm run import:legacy -- --confirm-invites
+   ```
 
-## Learn More
+   This imports profiles without copying legacy plaintext passwords, moves server/chat records and upload files, and emails an invitation to existing users so each can set a new password. Run the import before deleting the local `data/` and `public/uploads/` copies. Re-running the import updates the database records and does not resend invitations for users already in Supabase Auth.
 
-To learn more about Next.js, take a look at the following resources:
+The application uses Supabase Auth for accounts and sessions, Postgres for profiles/servers/messages, and the public `chat-uploads` Storage bucket for attachments and profile media.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Icon attribution
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The interface uses Solar icons by 480 Design through `@icons-d2/react`, licensed under CC BY 4.0. See the package's `LICENSE-ICONS.md` for attribution details.
