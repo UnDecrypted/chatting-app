@@ -610,6 +610,7 @@ export default function ChatPage() {
     if (!user) return;
 
     let active = true;
+    let cleanupChannels: (() => void) | null = null;
     let supabase: ReturnType<typeof createSupabaseBrowserClient>;
     try {
       supabase = createSupabaseBrowserClient();
@@ -664,39 +665,68 @@ export default function ChatPage() {
       void handleIncomingSignalRef.current(value);
     };
 
-    const topics = new Set([`call-user:${user.id}`]);
-    if (roomCall.roomId) topics.add(`call-room:${roomCall.roomId}`);
+    const subscribeToCallChannels = async () => {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      if (!data.session) {
+        throw new Error("Browser Supabase session is missing. Sign in again.");
+      }
 
-    const channels = [...topics].map((topic) =>
-      supabase
-        .channel(topic, { config: { private: true } })
-        .on("broadcast", { event: "signal" }, ({ payload }) => {
-          handleCallSignal(payload);
-        })
-    );
+      await supabase.realtime.setAuth(data.session.access_token);
+      if (!active) return;
 
-    channels.forEach((channel, index) => {
-      channel.subscribe((status, error) => {
-        if (
-          active &&
-          (status === "CHANNEL_ERROR" || status === "TIMED_OUT")
-        ) {
-          console.error(
-            `Supabase call channel failed (${[...topics][index]}):`,
-            error
-          );
-          setActionError(
-            "Realtime panggilan gagal tersambung. Periksa policy Realtime Supabase."
-          );
-        }
+      const topics = new Set([`call-user:${user.id}`]);
+      if (roomCall.roomId) topics.add(`call-room:${roomCall.roomId}`);
+      const topicList = [...topics];
+
+      const channels = topicList.map((topic) =>
+        supabase
+          .channel(topic, { config: { private: true } })
+          .on("broadcast", { event: "signal" }, ({ payload }) => {
+            handleCallSignal(payload);
+          })
+      );
+
+      cleanupChannels = () => {
+        channels.forEach((channel) => {
+          void supabase.removeChannel(channel);
+        });
+      };
+
+      channels.forEach((channel, index) => {
+        channel.subscribe((status, subscribeError) => {
+          if (
+            active &&
+            (status === "CHANNEL_ERROR" || status === "TIMED_OUT")
+          ) {
+            console.error(
+              `Supabase call channel failed (${topicList[index]}):`,
+              subscribeError
+            );
+            const details =
+              subscribeError instanceof Error
+                ? subscribeError.message
+                : String(subscribeError ?? status);
+            setActionError(`Realtime panggilan gagal tersambung: ${details}`);
+          }
+        });
       });
+    };
+
+    void subscribeToCallChannels().catch((error: unknown) => {
+      console.error("Supabase call channel initialization failed:", error);
+      if (active) {
+        setActionError(
+          error instanceof Error
+            ? `Realtime panggilan gagal disiapkan: ${error.message}`
+            : "Realtime panggilan gagal disiapkan."
+        );
+      }
     });
 
     return () => {
       active = false;
-      channels.forEach((channel) => {
-        void supabase.removeChannel(channel);
-      });
+      cleanupChannels?.();
     };
   }, [user, roomCall.roomId, playRejectSound]);
 
